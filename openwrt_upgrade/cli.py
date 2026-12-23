@@ -47,9 +47,6 @@ from .upgrade import (
     wait_for_reboot,
 )
 
-POST_FLASH_PHASES = frozenset({"flash", "reboot", "restore", "post-restore", "done"})
-REBOOT_WARNING_PHASES = frozenset({"flash", "reboot", "restore", "post-restore"})
-
 
 def build_parser(defaults: Config) -> argparse.ArgumentParser:
     epilog = (
@@ -213,6 +210,7 @@ def run_restore_only(ssh: RouterSSH, ctx: UpgradeContext) -> None:
         ctx.config.backup_root / f"restore-only-{stamp}.log",
         timeout=ctx.config.restore_timeout,
     )
+    run_post_restore_hook(ctx)
     ctx.phase = "done"
     log("Package restoration finished")
 
@@ -264,7 +262,7 @@ def run_workflow(ssh: RouterSSH, ctx: UpgradeContext, parser: argparse.ArgumentP
     log("Upgrade and package restore finished. Recheck LAN/WAN, Wi-Fi, DNS, firewall and VPN.")
     info(f"Recovery files: {ctx.backup_dir}")
     warn(
-        f"The recovery files in {ctx.backup_dir} contain sensitive information and should be "
+        f"The recovery files contain sensitive information and should be "
         "encrypted or securely deleted after use."
     )
 
@@ -274,7 +272,7 @@ def _cleanup(ssh: RouterSSH | None, ctx: UpgradeContext | None, exit_code: int) 
         return
 
     # Never touch the staged image once sysupgrade has been invoked.
-    if ssh is not None and ctx.staged_remote_path and ctx.phase not in POST_FLASH_PHASES:
+    if ssh is not None and ctx.staged_remote_path and not ctx.flash_started:
         ssh.run(f"rm -f {shlex.quote(ctx.staged_remote_path)}", capture_stderr=True)
 
     shutil.rmtree(ctx.work_dir, ignore_errors=True)
@@ -288,7 +286,7 @@ def _cleanup(ssh: RouterSSH | None, ctx: UpgradeContext | None, exit_code: int) 
     if exit_code != 0:
         if ctx.backup_dir is not None:
             warn(f"Backup/work log retained at {ctx.backup_dir} (may be incomplete).")
-        if ctx.phase in REBOOT_WARNING_PHASES:
+        if ctx.flash_started:
             warn(
                 "Do not flash again blindly. Check the router from the LAN and retry with "
                 "--restore-only if it booted."

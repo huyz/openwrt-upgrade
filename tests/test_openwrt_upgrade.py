@@ -2,18 +2,23 @@
 
 from __future__ import annotations
 
+import contextlib
 import io
+import os
+import pty
 import tarfile
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 from openwrt_upgrade.backup import write_checksums
+from openwrt_upgrade.cli import _cleanup
 from openwrt_upgrade.config import (
-    BUILTIN_MIGRATION_GUARDS,
     BoardInfo,
     Config,
     MigrationGuard,
+    UpgradeContext,
     load_config_file,
 )
 from openwrt_upgrade.firmware import (
@@ -30,8 +35,10 @@ from openwrt_upgrade.packages import (
     parse_installed_packages,
     validate_manifest,
 )
-from openwrt_upgrade.ui import UpgradeError, append_lines_cleanly, sha256_file
-from openwrt_upgrade.upgrade import verify_sysupgrade_archive
+from openwrt_upgrade.restore import run_post_restore_hook
+from openwrt_upgrade.ssh import CommandResult
+from openwrt_upgrade.ui import UpgradeError, append_lines_cleanly, read_tty, sha256_file
+from openwrt_upgrade.upgrade import confirm_and_flash, verify_sysupgrade_archive
 
 
 class ConfigTests(unittest.TestCase):
@@ -73,8 +80,6 @@ class ConfigTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             cfg_path = Path(tmp) / "config.toml"
             cfg_path.write_text(
-                "[upgrade]\n"
-                "builtin_migration_guards = false\n"
                 "[[migration_guards]]\n"
                 'boards = ["glinet,gl-mt6000*"]\n'
                 'targets = ["mediatek/filogic"]\n'
@@ -87,9 +92,7 @@ class ConfigTests(unittest.TestCase):
             )
             cfg = load_config_file(cfg_path)
             cfg.finalize()
-            self.assertFalse(cfg.builtin_migration_guards)
             self.assertEqual(len(cfg.migration_guards), 1)
-            self.assertEqual(cfg.effective_migration_guards(), cfg.migration_guards)
             guard = cfg.migration_guards[0]
             self.assertEqual(guard.boards, ("glinet,gl-mt6000*",))
             self.assertEqual(guard.targets, ("mediatek/filogic",))
@@ -159,33 +162,16 @@ class FirmwareTests(unittest.TestCase):
         self.assertEqual(parse_sha256sums(text, "openwrt-24.10.1-sysupgrade.itb"), sha)
         self.assertIsNone(parse_sha256sums(text, "other.bin"))
 
-    def test_builtin_e8450_migration_guard(self) -> None:
-        def _board(name: str, version: str, target: str = "mediatek/mt7622") -> BoardInfo:
-            return BoardInfo(board_name=name, target=target, version=version, raw_json=b"{}")
-
-        # Early advisory warning fires for E8450/RT3200, not unrelated boards
-        self.assertEqual(len(emit_board_warnings(_board("linksys,e8450-ubi", "24.10.0"))), 1)
-        self.assertEqual(len(emit_board_warnings(_board("belkin,rt3200", "23.05.5"))), 1)
-        self.assertEqual(emit_board_warnings(_board("glinet,gl-mt6000", "23.05.5")), [])
-
-        # <=23.x -> >=24.x (or unknown target) is blocked
-        with self.assertRaises(UpgradeError):
-            check_migration_guards(_board("linksys,e8450-ubi", "23.05.5"), "24.10.0")
-        with self.assertRaises(UpgradeError):
-            check_migration_guards(_board("belkin,rt3200", "23.05.5"), "")
-
-        # 24.x -> 25.x is allowed
-        self.assertEqual(
-            check_migration_guards(_board("linksys,e8450-ubi", "24.10.0"), "25.12.0"), []
+    def test_no_builtin_migration_guards_by_default(self) -> None:
+        board = BoardInfo(
+            board_name="linksys,e8450-ubi",
+            target="mediatek/mt7622",
+            version="23.05.5",
+            raw_json=b"{}",
         )
-        # 23.x -> 23.x is allowed
-        self.assertEqual(
-            check_migration_guards(_board("linksys,e8450-ubi", "23.05.4"), "23.05.5"), []
-        )
-        # Unrelated board is unaffected
-        self.assertEqual(
-            check_migration_guards(_board("glinet,gl-mt6000", "23.05.5"), "24.10.0"), []
-        )
+        self.assertEqual(Config().migration_guards, [])
+        self.assertEqual(emit_board_warnings(board), [])
+        self.assertEqual(check_migration_guards(board, "24.10.0"), [])
 
     def test_custom_migration_guards_matching_and_versions(self) -> None:
         self.assertEqual(parse_version_tuple("23.05.5"), (23, 5, 5))
@@ -224,6 +210,10 @@ class FirmwareTests(unittest.TestCase):
             check_migration_guards(ramips_board, "24.10.0", guards)
         self.assertIn("https://example.invalid/dsa", str(ctx.exception))
 
+        # Unknown target release also triggers a to_min block guard
+        with self.assertRaises(UpgradeError):
+            check_migration_guards(ramips_board, "", guards)
+
         # Target below to_min (24.05 < 24.10) is allowed
         self.assertEqual(check_migration_guards(ramips_board, "24.05.0", guards), [])
 
@@ -248,13 +238,6 @@ class FirmwareTests(unittest.TestCase):
         late = check_migration_guards(custom_board, "25.12.0", guards)
         self.assertEqual(len(late), 1)
         self.assertIn("Check flash layout.", late[0])
-
-        # Config with builtin_migration_guards=True includes built-ins before custom rules
-        cfg = Config(migration_guards=list(guards))
-        self.assertEqual(
-            cfg.effective_migration_guards(),
-            [*BUILTIN_MIGRATION_GUARDS, *guards],
-        )
 
 
 class PackageTests(unittest.TestCase):
@@ -344,6 +327,114 @@ class ArchiveAndFileTests(unittest.TestCase):
             write_checksums(root)
             sums = (root / "SHA256SUMS").read_text(encoding="utf-8")
             self.assertEqual(sums, f"{sha256_file(f)}  sample.txt\n")
+
+
+class WorkflowTests(unittest.TestCase):
+    def test_cleanup_removes_staged_firmware_after_prepare_only_but_not_after_flash(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            work1 = Path(tmp) / "w1"
+            work1.mkdir()
+            ssh1 = MagicMock()
+            ctx1 = UpgradeContext(
+                config=Config(),
+                work_dir=work1,
+                phase="done",
+                staged_remote_path="/tmp/owrt-firmware.12345678",
+                flash_started=False,
+            )
+            _cleanup(ssh1, ctx1, exit_code=0)
+            ssh1.run.assert_called_once_with(
+                "rm -f /tmp/owrt-firmware.12345678", capture_stderr=True
+            )
+
+            work2 = Path(tmp) / "w2"
+            work2.mkdir()
+            ssh2 = MagicMock()
+            ctx2 = UpgradeContext(
+                config=Config(),
+                work_dir=work2,
+                phase="flash",
+                staged_remote_path="/tmp/owrt-firmware.12345678",
+                flash_started=True,
+            )
+            _cleanup(ssh2, ctx2, exit_code=1)
+            ssh2.run.assert_not_called()
+
+    def test_post_restore_hook_warns_when_missing_or_not_executable(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = Path(tmp) / "missing-hook"
+            ctx_missing = UpgradeContext(config=Config(post_restore=missing), work_dir=Path(tmp))
+            err_missing = io.StringIO()
+            with contextlib.redirect_stderr(err_missing):
+                run_post_restore_hook(ctx_missing)
+            self.assertIn("not found", err_missing.getvalue())
+
+            non_exec = Path(tmp) / "non-exec-hook"
+            non_exec.write_text("#!/bin/sh\n", encoding="utf-8")
+            non_exec.chmod(0o600)
+            ctx_non_exec = UpgradeContext(config=Config(post_restore=non_exec), work_dir=Path(tmp))
+            err_non_exec = io.StringIO()
+            with contextlib.redirect_stderr(err_non_exec):
+                run_post_restore_hook(ctx_non_exec)
+            self.assertIn("not executable", err_non_exec.getvalue())
+
+    def test_read_tty_works_on_non_seekable_pty(self) -> None:
+        master_fd, slave_fd = pty.openpty()
+        try:
+            slave_path = os.ttyname(slave_fd)
+            os.write(master_fd, b"UPGRADE\n")
+            answer = read_tty("Prompt: ", tty_path=slave_path)
+            self.assertEqual(answer, "UPGRADE")
+        finally:
+            os.close(slave_fd)
+            os.close(master_fd)
+
+    def test_confirm_and_flash_exit_codes(self) -> None:
+        boot_id = "11111111-2222-3333-4444-555555555555"
+
+        def _run_flash(rc: int) -> tuple[UpgradeContext, str]:
+            with tempfile.TemporaryDirectory() as tmp:
+                ctx = UpgradeContext(
+                    config=Config(host="root@openwrt.lan"),
+                    work_dir=Path(tmp),
+                    board=BoardInfo(
+                        board_name="linksys,e8450-ubi",
+                        target="mediatek/mt7622",
+                        version="24.10.0",
+                        raw_json=b"{}",
+                    ),
+                    firmware=Path(tmp) / "fw.itb",
+                    backup_dir=Path(tmp) / "backup",
+                    staged_remote_path="/tmp/owrt-firmware.12345678",
+                )
+                ssh = MagicMock()
+                ssh.run.side_effect = [
+                    CommandResult(returncode=0, stdout=f"{boot_id}\n".encode(), stderr=b""),
+                    CommandResult(returncode=rc, stdout=b"", stderr=b""),
+                ]
+                err = io.StringIO()
+                with (
+                    patch("openwrt_upgrade.upgrade.read_tty", return_value="UPGRADE"),
+                    contextlib.redirect_stderr(err),
+                ):
+                    confirm_and_flash(ssh, ctx)
+                return ctx, err.getvalue()
+
+        for expected_ok in (0, 255):
+            ctx, err = _run_flash(expected_ok)
+            self.assertTrue(ctx.flash_started)
+            self.assertEqual(ctx.boot_id_before, boot_id)
+            self.assertNotIn("WARNING:", err)
+
+        ctx246, err246 = _run_flash(246)
+        self.assertTrue(ctx246.flash_started)
+        self.assertEqual(ctx246.boot_id_before, boot_id)
+        self.assertNotIn("WARNING:", err246)
+        self.assertIn("246", err246)
+
+        with self.assertRaises(UpgradeError) as exc:
+            _run_flash(1)
+        self.assertIn("sysupgrade returned 1", str(exc.exception))
 
 
 if __name__ == "__main__":

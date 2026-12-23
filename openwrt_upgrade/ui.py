@@ -31,18 +31,23 @@ def info(msg: str) -> None:
     sys.stderr.flush()
 
 
-def read_tty(prompt_text: str) -> str:
+def read_tty(prompt_text: str, *, tty_path: str = "/dev/tty") -> str:
     """Read a line directly from /dev/tty so redirection cannot bypass prompts."""
     try:
-        with open("/dev/tty", "r+", encoding="utf-8", errors="replace") as tty:
-            tty.write(prompt_text)
-            tty.flush()
-            line = tty.readline()
+        # Open separate read and write streams: "r+" uses BufferedRandom, which
+        # fails on non-seekable character devices like /dev/tty.
+        with (
+            open(tty_path, "r", encoding="utf-8", errors="replace") as tty_in,
+            open(tty_path, "w", encoding="utf-8", errors="replace") as tty_out,
+        ):
+            tty_out.write(prompt_text)
+            tty_out.flush()
+            line = tty_in.readline()
             if not line:
-                raise EOFError("End of input on /dev/tty")
+                raise EOFError(f"End of input on {tty_path}")
             return line.rstrip("\r\n")
     except OSError as exc:
-        raise UpgradeError(f"Interactive terminal (/dev/tty) required: {exc}") from exc
+        raise UpgradeError(f"Interactive terminal ({tty_path}) required: {exc}") from exc
 
 
 def prompt_yes_no(question: str) -> bool:

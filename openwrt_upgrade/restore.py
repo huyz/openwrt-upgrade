@@ -149,7 +149,11 @@ def run_post_restore_hook(ctx: UpgradeContext) -> None:
     hook = ctx.config.post_restore
     if hook is None:
         return
-    if not (hook.is_file() and os.access(hook, os.X_OK)):
+    if not hook.is_file():
+        warn(f"Configured post-restore script not found (skipping): {hook}")
+        return
+    if not os.access(hook, os.X_OK):
+        warn(f"Configured post-restore script is not executable (skipping): {hook}")
         return
 
     log(f"Executing post-restore script: {hook}")

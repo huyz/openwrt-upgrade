@@ -69,29 +69,6 @@ class MigrationGuard:
             raise UpgradeError(f"Invalid migration guard url: {self.url!r}")
 
 
-BUILTIN_MIGRATION_GUARDS: tuple[MigrationGuard, ...] = (
-    MigrationGuard(
-        boards=("linksys,e8450", "linksys,e8450-ubi", "belkin,rt3200*"),
-        action="warn",
-        message=(
-            "E8450/RT3200: check device-specific UBI/bootloader migration instructions "
-            "before crossing release series."
-        ),
-    ),
-    MigrationGuard(
-        boards=("linksys,e8450*", "belkin,rt3200*"),
-        from_max="23",
-        to_min="24",
-        action="block",
-        message=(
-            "E8450/RT3200 needs the documented UBI installer migration before "
-            "24.10 or later."
-        ),
-        url="https://openwrt.org/toh/linksys/e8450",
-    ),
-)
-
-
 @dataclass
 class Config:
     """User-configurable settings loaded from config.toml and CLI overrides."""
@@ -109,7 +86,6 @@ class Config:
     sysupgrade_keep_extra: list[str] = field(default_factory=list)
     reboot_timeout: int = 600
     restore_timeout: int = 1800
-    builtin_migration_guards: bool = True
     migration_guards: list[MigrationGuard] = field(default_factory=list)
 
     # Per-run CLI options
@@ -119,14 +95,6 @@ class Config:
     flash_backup: str = ""  # "yes" | "no" | "" (prompt)
     prepare_only: bool = False
     restore_only: bool = False
-
-    def effective_migration_guards(self) -> list[MigrationGuard]:
-        """Return built-in guards (if enabled) followed by user-configured guards."""
-        guards: list[MigrationGuard] = []
-        if self.builtin_migration_guards:
-            guards.extend(BUILTIN_MIGRATION_GUARDS)
-        guards.extend(self.migration_guards)
-        return guards
 
     def finalize(self) -> None:
         """Resolve derived fields and validate configuration."""
@@ -206,6 +174,7 @@ class UpgradeContext:
 
     staged_remote_path: str = ""
     boot_id_before: str = ""
+    flash_started: bool = False
 
 
 def _resolve_path(raw: str, *, base_dir: Path) -> Path:
@@ -301,11 +270,6 @@ def load_config_file(config_path: Path | None) -> Config:
         cfg.reboot_timeout = int(upgrade["reboot_timeout"])
     if "restore_timeout" in upgrade:
         cfg.restore_timeout = int(upgrade["restore_timeout"])
-    if "builtin_migration_guards" in upgrade:
-        val = upgrade["builtin_migration_guards"]
-        if not isinstance(val, bool):
-            raise UpgradeError("upgrade.builtin_migration_guards must be a boolean")
-        cfg.builtin_migration_guards = val
 
     raw_guards = data.get("migration_guards", [])
     if not isinstance(raw_guards, list):

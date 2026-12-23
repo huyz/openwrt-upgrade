@@ -72,7 +72,7 @@ See OpenWrt's official upgrade guides for full details on built-in methods: [gen
 - **No `-F` (force), no `-n` (reset), no raw-flash writes, no wholesale package upgrades.**
 - **Strict verification:** verifies SHA-256 locally and on the router, runs `sysupgrade -T`, inspects the generated `sysupgrade` backup archive to ensure required files are included and stale package databases (`opkg`/`apk` DBs, `overlay/`, Tailscale binaries) are *not* included.
 - **Detached package restore:** runs `/root/restore-packages.sh` detached on the router so packages that restart networking, firewall, or Dropbear cannot kill the restore mid-flight, while streaming logs back to your workstation.
-- **Configurable migration guards:** ships with a built-in guard for Linksys E8450 / Belkin RT3200 (refusing `sysupgrade` from OpenWrt ≤ 23.x directly to ≥ 24.x, which requires the documented UBI installer migration) and lets you define your own board/target warnings or version-crossing blocks via `[[migration_guards]]` in `config.toml` (or disable built-ins with `builtin_migration_guards = false`).
+- **Configurable migration guards:** lets you define device/target warnings or version-crossing blocks via `[[migration_guards]]` in `config.toml` (for example, refusing `sysupgrade` across releases that require a bootloader or partition-layout migration).
 - **Private backups:** creates `0700` recovery directories and reminds you that backups contain private SSH keys, passwords, and VPN state — store them on encrypted storage or securely delete after use.
 
 ## Requirements
@@ -227,4 +227,4 @@ shellcheck router/restore-packages.sh post-restore.example
 
 ## Acknowledgements
 
-Authored: OpenAI GPT 6.2 Sol (High), Claude Opus 5.5 (Medium), Gemini Neon (High)
+Authored: Gemini Neon (High), OpenAI GPT 6.2 Sol (High), Claude Opus 5.5 (Medium), 

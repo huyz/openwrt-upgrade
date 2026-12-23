@@ -11,7 +11,6 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from .config import (
-    BUILTIN_MIGRATION_GUARDS,
     RE_SHA256,
     RE_STABLE_RELEASE,
     BoardInfo,
@@ -65,7 +64,7 @@ def detect_board(ssh: RouterSSH, ctx: UpgradeContext) -> BoardInfo:
         f"Device selector: https://firmware-selector.openwrt.org/?id={selector_id}&target={board.target}"
     )
 
-    emit_board_warnings(board, ctx.config.effective_migration_guards())
+    emit_board_warnings(board, ctx.config.migration_guards)
     return board
 
 
@@ -260,7 +259,7 @@ def _format_guard_message(guard: MigrationGuard) -> str:
 
 
 def emit_board_warnings(
-    board: BoardInfo, guards: Sequence[MigrationGuard] = BUILTIN_MIGRATION_GUARDS
+    board: BoardInfo, guards: Sequence[MigrationGuard] = ()
 ) -> list[str]:
     """Emit early advisory warnings for guards that do not depend on a target release."""
     emitted: list[str] = []
@@ -280,7 +279,7 @@ def emit_board_warnings(
 def check_migration_guards(
     board: BoardInfo,
     target_release: str,
-    guards: Sequence[MigrationGuard] = BUILTIN_MIGRATION_GUARDS,
+    guards: Sequence[MigrationGuard] = (),
 ) -> list[str]:
     """Enforce blocking guards and target-dependent warnings before flashing."""
     emitted: list[str] = []
@@ -328,7 +327,7 @@ def resolve_and_verify_firmware(ctx: UpgradeContext) -> bool:
     if m_rel:
         target_release = m_rel.group(1)
 
-    check_migration_guards(board, target_release, ctx.config.effective_migration_guards())
+    check_migration_guards(board, target_release, ctx.config.migration_guards)
 
     expected_sha = cfg.expected_sha
     if not expected_sha and m_rel:

@@ -58,13 +58,14 @@ class RouterSSH:
         *,
         input_data: bytes | None = None,
         check: bool = False,
+        capture_stdout: bool = True,
         capture_stderr: bool = False,
     ) -> CommandResult:
-        """Execute a remote shell command and capture stdout."""
+        """Execute a remote shell command and optionally capture stdout/stderr."""
         proc = subprocess.run(
             self._base_cmd(remote_cmd),
             input=input_data if input_data is not None else b"",
-            stdout=subprocess.PIPE,
+            stdout=subprocess.PIPE if capture_stdout else None,
             stderr=subprocess.PIPE if capture_stderr else None,
             env=self._env,
             check=False,

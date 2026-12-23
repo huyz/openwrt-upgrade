@@ -20,6 +20,11 @@ RE_HOST_KEY = re.compile(r"^/etc/dropbear/dropbear_[A-Za-z0-9_]+_host_key$")
 RE_STAGED_PATH = re.compile(r"^/tmp/owrt-firmware\.[A-Za-z0-9]+$")
 RE_BOOT_ID = re.compile(r"^[a-fA-F0-9-]+$")
 
+# OpenWrt's ubus CLI exits -UBUS_STATUS_CONNECTION_FAILED (-10 -> 246) when procd
+# immediately execs /sbin/upgraded without replying and Dropbear relays the exit
+# status before the SSH connection drops.
+UBUS_CONNECTION_FAILED_EXIT = 246
+
 FORBIDDEN_BACKUP_PREFIXES = ("usr/lib/opkg/", "lib/apk/db/", "overlay/")
 FORBIDDEN_BACKUP_FILES = frozenset(
     {"usr/sbin/tailscale", "usr/sbin/tailscaled", "etc/apk/world"}
@@ -204,7 +209,7 @@ def stage_and_test_firmware(ssh: RouterSSH, ctx: UpgradeContext) -> None:
             f"Router-side firmware checksum mismatch (expected {ctx.expected_sha}, got {remote_sha})"
         )
 
-    test_res = ssh.run(f"sysupgrade -T {shlex.quote(staged)}")
+    test_res = ssh.run(f"sysupgrade -T {shlex.quote(staged)}", capture_stdout=False)
     if test_res.returncode != 0:
         raise UpgradeError(
             "OpenWrt rejected this image. Do not force it; check device migration instructions"
@@ -242,9 +247,12 @@ def confirm_and_flash(ssh: RouterSSH, ctx: UpgradeContext) -> None:
 
     # -k preserves an additional inventory for troubleshooting; custom manifest is authoritative.
     ctx.phase = "flash"
+    ctx.flash_started = True
     log("Starting sysupgrade (SSH disconnect is expected; never retry automatically)")
-    res = ssh.run(f"sysupgrade -k {shlex.quote(ctx.staged_remote_path)}")
-    if res.returncode not in (0, 255):
+    res = ssh.run(f"sysupgrade -k {shlex.quote(ctx.staged_remote_path)}", capture_stdout=False)
+    if res.returncode == UBUS_CONNECTION_FAILED_EXIT:
+        info("sysupgrade handed off to stage 2 (ubus connection closed as expected, exit 246)")
+    elif res.returncode not in (0, 255):
         raise UpgradeError(f"sysupgrade returned {res.returncode}")
 
 
