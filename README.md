@@ -2,7 +2,7 @@
 
 A safe, repeatable workstation tool for upgrading an OpenWrt router from a **stock, prebuilt `sysupgrade` image** (or a local custom SquashFS image) and automatically restoring your extra packages afterward.
 
-OpenWrt already ships first-party upgrade tools — including [Attended Sysupgrade](https://openwrt.org/docs/guide-user/installation/attended.sysupgrade) (`luci-app-attendedsysupgrade` and `owut`), the [Firmware Selector](https://firmware-selector.openwrt.org/), manual [LuCI](https://openwrt.org/docs/guide-quick-start/sysupgrade.luci) / [CLI](https://openwrt.org/docs/guide-user/installation/sysupgrade.cli) `sysupgrade`**, and the local [Image Builder](https://openwrt.org/docs/guide-user/additional-software/imagebuilder). This tool automates the workstation-driven safety workflow around `sysupgrade`: it verifies firmware by SHA-256, captures and inspects off-router backups before touching flash, flashes with standard `sysupgrade`, confirms reboot via kernel `boot_id`, restores extra packages via a detached BusyBox `sh` helper (including from custom feeds), and optionally runs a local `post-restore` hook.
+OpenWrt already ships first-party upgrade tools — including [Attended Sysupgrade](https://openwrt.org/docs/guide-user/installation/attended.sysupgrade) (`luci-app-attendedsysupgrade` and `owut`), the [Firmware Selector](https://firmware-selector.openwrt.org/), manual [LuCI](https://openwrt.org/docs/guide-quick-start/sysupgrade.luci) / [CLI](https://openwrt.org/docs/guide-user/installation/sysupgrade.cli) `sysupgrade`, and the local [Image Builder](https://openwrt.org/docs/guide-user/additional-software/imagebuilder). This tool automates the workstation-driven safety workflow around `sysupgrade`: it verifies firmware by SHA-256, captures and inspects off-router backups before touching flash, flashes with standard `sysupgrade`, confirms reboot via kernel `boot_id`, restores extra packages via a detached BusyBox `sh` helper (including from custom feeds), and optionally runs a local `post-restore` hook.
 
 Bonus: this is a useful alternative for upgrading to the latest OpenWrt release when the official Attended Sysupgrade servers are too overloaded to build you a custom SquashFS image on demand.
 
@@ -227,4 +227,4 @@ shellcheck router/restore-packages.sh post-restore.example
 
 ## Acknowledgements
 
-Authored: Gemini Neon (High), OpenAI GPT 6.2 Sol (High), Claude Opus 5.5 (Medium), 
+Authored: Gemini Neon (High), OpenAI GPT 6.2 Sol (High), Claude Opus 5.5 (Medium).
