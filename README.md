@@ -1,8 +1,70 @@
 # openwrt-upgrade
 
-A safe, repeatable workstation tool for upgrading an OpenWrt router from a **stock, prebuilt `sysupgrade` image** and automatically restoring your extra packages afterward.
+A safe, repeatable workstation tool for upgrading an OpenWrt router from a **stock, prebuilt `sysupgrade` image** (or a local custom SquashFS image) and automatically restoring your extra packages afterward.
 
-Why stock images instead of Attended Sysupgrade, which bundles your custom packages into the firmware? Attended Sysupgrade servers are often overloaded right after a new OpenWrt release. This tool uses official prebuilt images (verified by SHA-256), backs up your router off-device first, flashes with standard `sysupgrade`, verifies the reboot via kernel `boot_id`, and reinstalls your custom packages using a lightweight router-side BusyBox `sh` helper. It also ensures certain files are preserved and optionally lets you run a post-restore script after package restoration completes.
+OpenWrt already ships first-party upgrade tools — including [Attended Sysupgrade](https://openwrt.org/docs/guide-user/installation/attended.sysupgrade) (`luci-app-attendedsysupgrade` and `owut`), the [Firmware Selector](https://firmware-selector.openwrt.org/), manual [LuCI](https://openwrt.org/docs/guide-quick-start/sysupgrade.luci) / [CLI](https://openwrt.org/docs/guide-user/installation/sysupgrade.cli) `sysupgrade`**, and the local [Image Builder](https://openwrt.org/docs/guide-user/additional-software/imagebuilder). This tool automates the workstation-driven safety workflow around `sysupgrade`: it verifies firmware by SHA-256, captures and inspects off-router backups before touching flash, flashes with standard `sysupgrade`, confirms reboot via kernel `boot_id`, restores extra packages via a detached BusyBox `sh` helper (including from custom feeds), and optionally runs a local `post-restore` hook.
+
+Bonus: this is a useful alternative for upgrading to the latest OpenWrt release when the official Attended Sysupgrade servers are too overloaded to build you a custom SquashFS image on demand.
+
+## Should you use this tool?
+
+The biggest architectural difference between `openwrt-upgrade` (with a stock image) and Attended Sysupgrade (ASU) is **where your extra packages live**:
+- **Attended Sysupgrade (`luci-app-attendedsysupgrade` / `owut`)** builds a custom SquashFS image on `sysupgrade.openwrt.org` with your packages compressed into read-only `/rom`, but those build servers are frequently overloaded (*"too many in the queue"*) right after a new OpenWrt release, and neither tool automatically saves an off-router backup.
+- **`openwrt-upgrade` with a stock image** uses CDN-backed official binaries from `downloads.openwrt.org` (never queued), backs up and verifies your router off-device first, and reinstalls your extra packages into writable `/overlay` after reboot.
+
+### Pick your path by router flash size
+
+1. **Tight flash (e.g., 8 MB or cramped 16 MB flash, ~1–4 MB free `/overlay`):**
+   **Don't use the stock-image + `/overlay` path.** Extra packages often won't fit uncompressed/less-compressed in `/overlay` (and replacing a default package like `dnsmasq` with `dnsmasq-full` leaves the original occupying read-only `/rom`). Running a JFFS2 `/overlay` nearly full can also break `uci commit` or future upgrades. Wait for ASU to clear, or build a custom SquashFS image locally with **Image Builder** *(you can still flash that local custom image through `openwrt-upgrade` — see below)*.
+2. **Middle-ground flash (e.g., 16–32 MB flash, enough `/overlay` for your packages with some room left):**
+   **Consider a two-phase upgrade.**
+   - **Phase 1 (release day):** Upgrade immediately with `openwrt-upgrade` using the stock official image so you get security/bug fixes without waiting on overloaded ASU servers, even if `/overlay` ends up fairly full for a few days.
+   - **Phase 2 (later, optional):** Once ASU / Firmware Selector is free — or whenever you want more `/overlay` headroom to install additional packages — reflash the same release using a custom SquashFS image to compress your packages into `/rom` and reclaim `/overlay`.
+3. **Ample flash (e.g., 128 MB+ NAND, eMMC, x86 — such as E8450/RT3200, Flint 2, RPi, mini-PCs):**
+   **Use `openwrt-upgrade` directly with no need for a second flash.** With tens of megabytes to gigabytes of free `/overlay`, keeping extra packages in `/overlay` has no practical downside — unless you specifically want faster single-stage reboots or need non-stock packages just to bring WAN online.
+
+### Best of all worlds (for tight & middle-ground flash): custom SquashFS + `openwrt-upgrade`
+
+This option is only a real benefit for **tight-flash** and **middle-ground flash** routers where saving `/overlay` space actually matters — on **ample-flash** routers, it adds an extra image-building step for no meaningful space gain (just let `openwrt-upgrade` download and flash the stock image directly).
+
+If you need a compressed SquashFS image *without* giving up `openwrt-upgrade`'s off-router backups, archive validation, MTD dumps, `boot_id` verification, custom-feed support, or `post-restore` hook, wait until the ASU servers backing [Firmware Selector](https://firmware-selector.openwrt.org/) are not overloaded (or use **Local Image Builder** on day 1), build/download your custom SquashFS `sysupgrade` image with your official packages baked in, and flash it *through* `openwrt-upgrade`:
+
+```bash
+./openwrt-upgrade --sha256 <image-sha256> path/to/custom-sysupgrade.bin
+```
+
+Because `/root/restore-packages.sh` skips any package already present in the image, your baked-in packages stay compressed in `/rom` (minimal `/overlay` usage), any remaining custom-feed packages still get restored, and your `post-restore` hook still runs. This is also the cleanest way to run **Phase 2** of the two-phase workflow above.
+
+*(If you instead run Phase 2 via LuCI Attended Sysupgrade or `owut`, everything `openwrt-upgrade` added to `/etc/sysupgrade.conf` — such as `/root/.profile`, SSH keys, and Tailscale state — will still be preserved automatically, though public ASU will omit custom-feed packages, automated off-router backups, and your local `post-restore` hook.)*
+
+## How this compares to official OpenWrt upgrade methods
+
+See OpenWrt's official upgrade guides for full details on built-in methods: [generic sysupgrade overview](https://openwrt.org/docs/guide-user/installation/generic.sysupgrade), [CLI sysupgrade](https://openwrt.org/docs/guide-user/installation/sysupgrade.cli), and [LuCI sysupgrade](https://openwrt.org/docs/guide-quick-start/sysupgrade.luci).
+
+| Method | Image source | Extra packages | Off-router backup & preflight | Depends on ASU server? | Needs WAN after reboot? | Flash space efficiency |
+| --- | --- | --- | --- | --- | --- | --- |
+| **LuCI Attended Sysupgrade** (`luci-app-attendedsysupgrade`) | Custom SquashFS built on ASU server | Baked into `/rom` automatically | Manual (separate LuCI download) | Yes | No | High (SquashFS-compressed) |
+| **CLI Attended Sysupgrade** (`owut`, legacy `auc`) | Custom SquashFS built on ASU server | Baked into `/rom` automatically | Manual (`sysupgrade -b` + `scp`) | Yes | No | High (SquashFS-compressed) |
+| **Firmware Selector + Manual Flash** (`firmware-selector.openwrt.org`) | Stock prebuilt *or* custom ASU build | Baked in (if customized) or manual | Manual | Only if customized | Only if stock | High (if customized) / Lower (if stock) |
+| **Manual Stock Sysupgrade** (LuCI or SSH `sysupgrade`) | Stock prebuilt (`downloads.openwrt.org`) | Manual reinstall (or `opkg-extras`) | Manual | No | Yes (to reinstall) | Lower (`/overlay` installs) |
+| **Local Image Builder** (`make image` + manual flash) | Custom SquashFS built locally on Linux | Baked into `/rom` (incl. local pkgs) | Manual | No | No | High (SquashFS-compressed) |
+| **`openwrt-upgrade`** (this tool) | Stock prebuilt (`downloads.openwrt.org`) *or* local custom SquashFS | Auto-reinstalled into `/overlay` (skips any already in image) | **Automated** (validated archives, optional MTD dumps, `--prepare-only`) | No | Yes (for package index / restore) | Lower with stock / **High** with local custom image |
+
+### When to choose each method
+
+- **LuCI Attended Sysupgrade or `owut` (default choice for most users):** Best if your packages are all from official OpenWrt repos, the ASU servers aren't overloaded, and you want a one-step router-side upgrade with minimal setup. Remember to download a manual off-router config backup first.
+- **Firmware Selector + LuCI/CLI:** Best if you want a pre-built custom image (optionally with a `uci-defaults` first-boot script) to archive locally, or if you need a clean-slate (`-n`) upgrade without keeping old settings, again assuming the ASU servers aren't overloaded.
+- **Manual LuCI / CLI `sysupgrade`:** Best for near-stock routers with few or no extra packages and zero extra tooling.
+- **Local Image Builder:** Best for tight-flash routers on release day (no ASU queue), offline/fleet builds, or baking custom files and local packages directly into SquashFS.
+- **`openwrt-upgrade`:** Best if you want **automated off-router backups and archive verification**, **stock prebuilt images without ASU queues**, **custom feeds/keys**, **safe firmware package swaps** (`-dnsmasq` → `dnsmasq-full`), **`boot_id` reboot verification**, and a **local `post-restore` hook** — or if you want all of those safety rails when flashing a local custom SquashFS image.
+
+### Trade-offs of `openwrt-upgrade`
+
+- **More `/overlay` space used (with stock images):** Reinstalled packages live in `/overlay`, and removing a default package (like `dnsmasq`) does not free its space in read-only `/rom`. See the flash-size tiers and custom SquashFS option above.
+- **Requires working WAN + DNS after reboot:** If your internet uplink depends on a non-stock package (e.g., USB tethering/cellular drivers, WireGuard/Tailscale-only routing, or extra NIC firmware), flashing a stock image first will block package restoration — use a custom SquashFS image instead.
+- **Two-stage upgrade window (with stock images):** The router reboots into stock firmware first, then installs packages one by one (which takes longer and can briefly restart DNS, firewall, or VPN services) rather than booting straight into the final state.
+- **More workstation setup:** Requires Python 3.11+, key-based `root` SSH access over direct LAN, and a `config.toml` — overkill if you just want a quick click in LuCI.
+- **Preserves settings only (no `-n` clean flash):** Intentionally refuses `-n`/`-F`; for clean-slate major-version rebuilds or device migrations that require fresh config, use manual `sysupgrade -n` or Image Builder.
 
 ## Safety principles
 
