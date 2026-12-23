@@ -1,0 +1,13 @@
+# Local user configuration and hooks (not checked in; copy from *.example)
+/config.toml
+/post-restore
+
+# Local firmware/backup dirs if kept inside the repo
+/openwrt-firmware/
+/openwrt-backups/
+
+# Python / OS artifacts
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.DS_Store

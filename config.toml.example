@@ -1,0 +1,46 @@
+# Configuration template for openwrt-upgrade.
+# Copy this file to config.toml (gitignored) and customize for your router:
+#   cp config.toml.example config.toml
+
+[router]
+# Direct LAN hostname or IP of your OpenWrt router.
+# Never use a VPN/Tailscale hostname that depends on the router itself.
+host = "openwrt.lan"
+
+# Fallback LAN IP shown in SSH troubleshooting instructions.
+ip = "192.168.1.1"
+
+# SSH user on the router (must have root privileges).
+user = "root"
+
+[paths]
+# Directory where off-router recovery backups (config archives, package
+# manifests, optional MTD dumps, logs) are stored.
+# Backups contain private keys and secrets; prefer encrypted storage.
+backup_dir = "~/openwrt-backups"
+
+# Directory where downloaded official sysupgrade images are cached.
+download_dir = "~/openwrt-firmware"
+
+# Optional safety check: fail early if this existing base directory (for
+# example, an encrypted volume or external mount) is missing or not writable.
+# require_existing_dir = "/path/to/encrypted-volume"
+
+# Optional executable script run after package restoration finishes.
+# It is invoked as: <post_restore> <USER@HOST>
+# Relative paths are resolved relative to the directory containing config.toml.
+# Copy post-restore.example to post-restore (gitignored) to enable.
+# post_restore = "./post-restore"
+
+[upgrade]
+# Extra files or directories on the router to ensure are listed in
+# /etc/sysupgrade.conf so they are preserved across upgrades.
+sysupgrade_keep_extra = [
+    # "/root/.profile",
+]
+
+# Seconds to wait for the router to reboot and accept SSH again.
+reboot_timeout = 600
+
+# Seconds to wait for /root/restore-packages.sh to finish restoring packages.
+restore_timeout = 1800

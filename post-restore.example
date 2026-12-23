@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Example post-restore hook for openwrt-upgrade.
+#
+# Copy this file to ./post-restore (gitignored), make it executable
+# (chmod +x post-restore), and set `post_restore = "./post-restore"` in
+# config.toml.
+#
+# Contract:
+#   - Invoked by openwrt-upgrade after package restoration completes, with
+#     the SSH destination ("USER@HOST") passed as $1.
+#   - Should be idempotent so it is safe to run repeatedly.
+#
+# Usage: ./post-restore [USER@HOST]
+
+set -Eeuo pipefail
+
+ROUTER_HOST="openwrt.lan"
+HOST="${1:-root@${ROUTER_HOST}}"
+SSH_OPTS=(
+    -T
+    -o BatchMode=yes
+    -o ConnectTimeout=5
+    -o ConnectionAttempts=1
+    -o ServerAliveInterval=5
+    -o ServerAliveCountMax=3
+    -o ControlMaster=no
+    -o ControlPath=none
+    -o StrictHostKeyChecking=yes
+)
+
+log()  { printf '\n==> %s\n' "$*" >&2; }
+warn() { printf 'WARNING: %s\n' "$*" >&2; }
+die()  { printf '\nERROR: %s\n' "$*" >&2; exit 1; }
+
+remote_input() { ssh "${SSH_OPTS[@]}" -- "$HOST" "$@"; }
+remote()       { remote_input "$@" </dev/null; }
+
+[[ $# -le 1 ]] || die "Usage: ${0##*/} [USER@HOST]"
+[[ "$HOST" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.@:-]*$ ]] || die "Invalid SSH destination: $HOST"
+command -v ssh >/dev/null || die "Required program not found: ssh"
+
+log "Running post-restore steps on $HOST"
+
+# ---------------------------------------------------------------------------
+# Example 1: Ensure custom commands exist in /etc/rc.local (before "exit 0")
+# ---------------------------------------------------------------------------
+# remote_input sh -s <<'REMOTE' || die "Could not update /etc/rc.local"
+# set -eu
+# RC=/etc/rc.local
+# [ -f "$RC" ] || { printf '#!/bin/sh\n\nexit 0\n' > "$RC"; chmod 755 "$RC"; }
+# # Add your idempotent rc.local edits here.
+# REMOTE
+
+# ---------------------------------------------------------------------------
+# Example 2: Bring up a VPN/service with your preferred flags after restore
+# ---------------------------------------------------------------------------
+# log "Ensuring tailscale is enabled and running"
+# remote '/etc/init.d/tailscale enable; /etc/init.d/tailscale running || { /etc/init.d/tailscale start; sleep 3; }' ||
+#     warn "Could not enable/start tailscale"
+# remote tailscale up --advertise-routes=192.168.1.0/24 --accept-dns=false ||
+#     die "tailscale up failed (run interactively via: ssh $HOST)"
+# remote tailscale status || :
+
+log "Post-restore template finished (customize ./post-restore to add your own tasks)"
