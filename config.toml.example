@@ -49,3 +49,21 @@ reboot_timeout = 600
 
 # Seconds to wait for /root/restore-packages.sh to finish restoring packages.
 restore_timeout = 1800
+
+# Enable built-in migration guards for known risky upgrades (e.g. E8450/RT3200
+# <= 23.x -> >= 24.x UBI migration). Set to false to use only your own rules.
+# builtin_migration_guards = true
+
+# Optional custom device/target migration guards. Repeat [[migration_guards]]
+# for multiple rules. Patterns in `boards` and `targets` support glob wildcards.
+# If `to_min` is omitted on a "warn" rule, it warns as soon as the board is
+# detected; otherwise it runs when the target release is known (or unknown).
+#
+# [[migration_guards]]
+# boards = ["vendor,model*"]       # matched against `ubus call system board` board_name
+# targets = ["mediatek/mt7622"]    # optional target filter (matched against release.target)
+# from_max = "23.05"               # optional upper bound on current version (M, M.m, or M.m.p)
+# to_min = "24.10"                 # optional lower bound on target release (M, M.m, or M.m.p)
+# action = "block"                 # "block" (refuse upgrade) or "warn" (advisory only)
+# message = "Check device-specific bootloader/partition migration notes before upgrading."
+# url = "https://openwrt.org/toh/start"

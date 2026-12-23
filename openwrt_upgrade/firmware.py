@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import os
 import re
 import shutil
+from collections.abc import Sequence
 from pathlib import Path
 
 from .config import (
+    BUILTIN_MIGRATION_GUARDS,
     RE_SHA256,
     RE_STABLE_RELEASE,
     BoardInfo,
+    MigrationGuard,
     UpgradeContext,
 )
 from .ssh import RouterSSH
@@ -21,7 +25,7 @@ RE_BOARD = re.compile(r"^[A-Za-z0-9_,.+-]+$")
 RE_TARGET = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 RE_IMAGE_NAME = re.compile(r"^[A-Za-z0-9_.+-]+$")
 RE_RELEASE_IN_NAME = re.compile(r"^openwrt-([0-9]+\.[0-9]+\.[0-9]+)-")
-RE_MAJOR_VERSION = re.compile(r"^([0-9]+)\.")
+RE_VERSION_PARTS = re.compile(r"^([0-9]+)(?:\.([0-9]+))?(?:\.([0-9]+))?")
 
 SYSUPGRADE_IMAGE_TYPES = frozenset(
     {"sysupgrade", "nand-sysupgrade", "combined", "combined-efi", "sdcard"}
@@ -61,14 +65,7 @@ def detect_board(ssh: RouterSSH, ctx: UpgradeContext) -> BoardInfo:
         f"Device selector: https://firmware-selector.openwrt.org/?id={selector_id}&target={board.target}"
     )
 
-    if (
-        board.board_name in {"linksys,e8450-ubi", "linksys,e8450"}
-        or board.board_name.startswith("belkin,rt3200")
-    ):
-        warn(
-            "E8450/RT3200: check device-specific UBI/bootloader migration instructions "
-            "before crossing release series."
-        )
+    emit_board_warnings(board, ctx.config.effective_migration_guards())
     return board
 
 
@@ -209,19 +206,103 @@ def parse_sha256sums(text: str, filename: str) -> str | None:
     return None
 
 
-def check_e8450_migration_guard(board_name: str, current_version: str, target_release: str) -> None:
-    """Block unsafe E8450/RT3200 sysupgrades from <=23.x directly to >=24.x."""
-    if not (board_name.startswith("linksys,e8450") or board_name.startswith("belkin,rt3200")):
-        return
-    m_cur = RE_MAJOR_VERSION.match(current_version)
-    if not m_cur or int(m_cur.group(1)) > 23:
-        return
-    target_major = int(target_release.split(".", 1)[0]) if target_release else None
-    if target_major is None or target_major >= 24:
-        raise UpgradeError(
-            f"E8450/RT3200 running {current_version} needs the documented UBI installer "
-            "migration before 24.10 or later. See https://openwrt.org/toh/linksys/e8450"
+def parse_version_tuple(version: str) -> tuple[int, ...] | None:
+    """Extract up to (major, minor, patch) integers from an OpenWrt version string."""
+    match = RE_VERSION_PARTS.match(version.strip())
+    if not match:
+        return None
+    return tuple(int(part) for part in match.groups() if part is not None)
+
+
+def _pad_version(version: tuple[int, ...], length: int) -> tuple[int, ...]:
+    if len(version) >= length:
+        return version[:length]
+    return version + (0,) * (length - len(version))
+
+
+def _guard_matches_board(guard: MigrationGuard, board: BoardInfo) -> bool:
+    if guard.boards and not any(
+        fnmatch.fnmatchcase(board.board_name, pat) for pat in guard.boards
+    ):
+        return False
+    return not guard.targets or any(
+        fnmatch.fnmatchcase(board.target, pat) for pat in guard.targets
+    )
+
+
+def _guard_matches_current(guard: MigrationGuard, current_version: str) -> bool:
+    if not guard.from_max:
+        return True
+    cur_ver = parse_version_tuple(current_version)
+    bound = parse_version_tuple(guard.from_max)
+    if cur_ver is None or bound is None:
+        return False
+    return _pad_version(cur_ver, len(bound)) <= bound
+
+
+def _guard_matches_target(guard: MigrationGuard, target_release: str) -> bool:
+    if not guard.to_min:
+        return True
+    if not target_release:
+        return True
+    target_ver = parse_version_tuple(target_release)
+    bound = parse_version_tuple(guard.to_min)
+    if target_ver is None or bound is None:
+        return True
+    return _pad_version(target_ver, len(bound)) >= bound
+
+
+def _format_guard_message(guard: MigrationGuard) -> str:
+    msg = guard.message.strip()
+    if guard.url:
+        return f"{msg} See {guard.url}"
+    return msg
+
+
+def emit_board_warnings(
+    board: BoardInfo, guards: Sequence[MigrationGuard] = BUILTIN_MIGRATION_GUARDS
+) -> list[str]:
+    """Emit early advisory warnings for guards that do not depend on a target release."""
+    emitted: list[str] = []
+    for guard in guards:
+        if guard.action != "warn" or guard.to_min:
+            continue
+        if not _guard_matches_board(guard, board):
+            continue
+        if not _guard_matches_current(guard, board.version):
+            continue
+        text = _format_guard_message(guard)
+        warn(text)
+        emitted.append(text)
+    return emitted
+
+
+def check_migration_guards(
+    board: BoardInfo,
+    target_release: str,
+    guards: Sequence[MigrationGuard] = BUILTIN_MIGRATION_GUARDS,
+) -> list[str]:
+    """Enforce blocking guards and target-dependent warnings before flashing."""
+    emitted: list[str] = []
+    for guard in guards:
+        if guard.action == "warn" and not guard.to_min:
+            continue
+        if not _guard_matches_board(guard, board):
+            continue
+        if not _guard_matches_current(guard, board.version):
+            continue
+        if not _guard_matches_target(guard, target_release):
+            continue
+        target_label = target_release or "unknown"
+        detail = (
+            f"Migration guard ({board.board_name}, {board.version} -> {target_label}): "
+            f"{_format_guard_message(guard)}"
         )
+        if guard.action == "block":
+            raise UpgradeError(detail)
+        warn(detail)
+        emitted.append(detail)
+    return emitted
 
 
 def resolve_and_verify_firmware(ctx: UpgradeContext) -> bool:
@@ -247,7 +328,7 @@ def resolve_and_verify_firmware(ctx: UpgradeContext) -> bool:
     if m_rel:
         target_release = m_rel.group(1)
 
-    check_e8450_migration_guard(board.board_name, board.version, target_release)
+    check_migration_guards(board, target_release, ctx.config.effective_migration_guards())
 
     expected_sha = cfg.expected_sha
     if not expected_sha and m_rel:

@@ -17,7 +17,79 @@ ROUTER_RESTORE_TEMPLATE = REPO_ROOT / "router" / "restore-packages.sh"
 
 RE_HOST = re.compile(r"^[a-zA-Z0-9_][a-zA-Z0-9_.@:-]*$")
 RE_STABLE_RELEASE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
+RE_VERSION_BOUND = re.compile(r"^[0-9]+(?:\.[0-9]+(?:\.[0-9]+)?)?$")
 RE_SHA256 = re.compile(r"^[a-fA-F0-9]{64}$")
+
+VALID_GUARD_ACTIONS = frozenset({"block", "warn"})
+GUARD_ALLOWED_KEYS = frozenset(
+    {"boards", "targets", "from_max", "to_min", "action", "message", "url"}
+)
+
+
+@dataclass(frozen=True)
+class MigrationGuard:
+    """Declarative rule for warning or blocking risky board/target upgrades."""
+
+    boards: tuple[str, ...] = ()
+    targets: tuple[str, ...] = ()
+    from_max: str = ""
+    to_min: str = ""
+    action: str = "block"  # "block" | "warn"
+    message: str = ""
+    url: str = ""
+
+    def validate(self) -> None:
+        if not self.boards and not self.targets:
+            raise UpgradeError(
+                "Migration guard must specify at least one pattern in 'boards' or 'targets'"
+            )
+        for field_name, patterns in (("boards", self.boards), ("targets", self.targets)):
+            for pat in patterns:
+                if not pat or "\n" in pat:
+                    raise UpgradeError(
+                        f"Invalid migration guard {field_name} pattern: {pat!r}"
+                    )
+        if self.from_max and not RE_VERSION_BOUND.fullmatch(self.from_max):
+            raise UpgradeError(
+                f"Invalid migration guard from_max version: {self.from_max!r} "
+                "(expected e.g. '23', '23.05', or '23.05.5')"
+            )
+        if self.to_min and not RE_VERSION_BOUND.fullmatch(self.to_min):
+            raise UpgradeError(
+                f"Invalid migration guard to_min version: {self.to_min!r} "
+                "(expected e.g. '24', '24.10', or '24.10.0')"
+            )
+        if self.action not in VALID_GUARD_ACTIONS:
+            raise UpgradeError(
+                f"Invalid migration guard action: {self.action!r} (expected 'block' or 'warn')"
+            )
+        if not self.message.strip():
+            raise UpgradeError("Migration guard must specify a non-empty 'message'")
+        if "\n" in self.url:
+            raise UpgradeError(f"Invalid migration guard url: {self.url!r}")
+
+
+BUILTIN_MIGRATION_GUARDS: tuple[MigrationGuard, ...] = (
+    MigrationGuard(
+        boards=("linksys,e8450", "linksys,e8450-ubi", "belkin,rt3200*"),
+        action="warn",
+        message=(
+            "E8450/RT3200: check device-specific UBI/bootloader migration instructions "
+            "before crossing release series."
+        ),
+    ),
+    MigrationGuard(
+        boards=("linksys,e8450*", "belkin,rt3200*"),
+        from_max="23",
+        to_min="24",
+        action="block",
+        message=(
+            "E8450/RT3200 needs the documented UBI installer migration before "
+            "24.10 or later."
+        ),
+        url="https://openwrt.org/toh/linksys/e8450",
+    ),
+)
 
 
 @dataclass
@@ -37,6 +109,8 @@ class Config:
     sysupgrade_keep_extra: list[str] = field(default_factory=list)
     reboot_timeout: int = 600
     restore_timeout: int = 1800
+    builtin_migration_guards: bool = True
+    migration_guards: list[MigrationGuard] = field(default_factory=list)
 
     # Per-run CLI options
     firmware: Path | None = None
@@ -45,6 +119,14 @@ class Config:
     flash_backup: str = ""  # "yes" | "no" | "" (prompt)
     prepare_only: bool = False
     restore_only: bool = False
+
+    def effective_migration_guards(self) -> list[MigrationGuard]:
+        """Return built-in guards (if enabled) followed by user-configured guards."""
+        guards: list[MigrationGuard] = []
+        if self.builtin_migration_guards:
+            guards.extend(BUILTIN_MIGRATION_GUARDS)
+        guards.extend(self.migration_guards)
+        return guards
 
     def finalize(self) -> None:
         """Resolve derived fields and validate configuration."""
@@ -75,6 +157,9 @@ class Config:
         for extra_path in self.sysupgrade_keep_extra:
             if not extra_path.startswith("/") or "\n" in extra_path or "'" in extra_path:
                 raise UpgradeError(f"Invalid sysupgrade_keep_extra entry: {extra_path!r}")
+
+        for guard in self.migration_guards:
+            guard.validate()
 
 
 @dataclass
@@ -130,6 +215,39 @@ def _resolve_path(raw: str, *, base_dir: Path) -> Path:
     return (base_dir / expanded).resolve()
 
 
+def _parse_migration_guard(entry: object, index: int) -> MigrationGuard:
+    if not isinstance(entry, dict):
+        raise UpgradeError(f"migration_guards[{index}] must be a table")
+    unknown = set(entry) - GUARD_ALLOWED_KEYS
+    if unknown:
+        keys = ", ".join(sorted(unknown))
+        raise UpgradeError(f"Unknown key(s) in migration_guards[{index}]: {keys}")
+
+    def _str_list(key: str) -> tuple[str, ...]:
+        val = entry.get(key, [])
+        if not isinstance(val, list) or not all(isinstance(x, str) for x in val):
+            raise UpgradeError(f"migration_guards[{index}].{key} must be a list of strings")
+        return tuple(val)
+
+    def _str_opt(key: str, default: str = "") -> str:
+        val = entry.get(key, default)
+        if not isinstance(val, str):
+            raise UpgradeError(f"migration_guards[{index}].{key} must be a string")
+        return val
+
+    guard = MigrationGuard(
+        boards=_str_list("boards"),
+        targets=_str_list("targets"),
+        from_max=_str_opt("from_max"),
+        to_min=_str_opt("to_min"),
+        action=_str_opt("action", "block"),
+        message=_str_opt("message"),
+        url=_str_opt("url"),
+    )
+    guard.validate()
+    return guard
+
+
 def load_config_file(config_path: Path | None) -> Config:
     """Load Config from a TOML file, falling back to defaults if none exists."""
     cfg = Config()
@@ -183,6 +301,18 @@ def load_config_file(config_path: Path | None) -> Config:
         cfg.reboot_timeout = int(upgrade["reboot_timeout"])
     if "restore_timeout" in upgrade:
         cfg.restore_timeout = int(upgrade["restore_timeout"])
+    if "builtin_migration_guards" in upgrade:
+        val = upgrade["builtin_migration_guards"]
+        if not isinstance(val, bool):
+            raise UpgradeError("upgrade.builtin_migration_guards must be a boolean")
+        cfg.builtin_migration_guards = val
+
+    raw_guards = data.get("migration_guards", [])
+    if not isinstance(raw_guards, list):
+        raise UpgradeError("[[migration_guards]] must be an array of tables")
+    cfg.migration_guards = [
+        _parse_migration_guard(entry, idx) for idx, entry in enumerate(raw_guards)
+    ]
 
     return cfg
 

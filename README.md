@@ -72,7 +72,7 @@ See OpenWrt's official upgrade guides for full details on built-in methods: [gen
 - **No `-F` (force), no `-n` (reset), no raw-flash writes, no wholesale package upgrades.**
 - **Strict verification:** verifies SHA-256 locally and on the router, runs `sysupgrade -T`, inspects the generated `sysupgrade` backup archive to ensure required files are included and stale package databases (`opkg`/`apk` DBs, `overlay/`, Tailscale binaries) are *not* included.
 - **Detached package restore:** runs `/root/restore-packages.sh` detached on the router so packages that restart networking, firewall, or Dropbear cannot kill the restore mid-flight, while streaming logs back to your workstation.
-- **E8450 / RT3200 guard:** refuses to `sysupgrade` a Linksys E8450 / Belkin RT3200 from OpenWrt ≤ 23.x directly to ≥ 24.x (which requires the documented UBI installer migration).
+- **Configurable migration guards:** ships with a built-in guard for Linksys E8450 / Belkin RT3200 (refusing `sysupgrade` from OpenWrt ≤ 23.x directly to ≥ 24.x, which requires the documented UBI installer migration) and lets you define your own board/target warnings or version-crossing blocks via `[[migration_guards]]` in `config.toml` (or disable built-ins with `builtin_migration_guards = false`).
 - **Private backups:** creates `0700` recovery directories and reminds you that backups contain private SSH keys, passwords, and VPN state — store them on encrypted storage or securely delete after use.
 
 ## Requirements
@@ -199,7 +199,7 @@ tailscale
 │   ├── cli.py                 # Argument parsing, cleanup, top-level workflow
 │   ├── config.py              # TOML config loading & runtime context
 │   ├── ssh.py                 # RouterSSH wrapper & atomic remote writes
-│   ├── firmware.py            # Board detection, download, SHA-256, E8450 guard
+│   ├── firmware.py            # Board detection, download, SHA-256, migration guards
 │   ├── backup.py              # Config archive, system snapshots, MTD dumps
 │   ├── packages.py            # apk/opkg inventory, manifest, Tailscale, feeds
 │   ├── upgrade.py             # Deploy helpers, archive check, stage, flash, reboot

@@ -9,11 +9,19 @@ import unittest
 from pathlib import Path
 
 from openwrt_upgrade.backup import write_checksums
-from openwrt_upgrade.config import Config, load_config_file
+from openwrt_upgrade.config import (
+    BUILTIN_MIGRATION_GUARDS,
+    BoardInfo,
+    Config,
+    MigrationGuard,
+    load_config_file,
+)
 from openwrt_upgrade.firmware import (
-    check_e8450_migration_guard,
+    check_migration_guards,
+    emit_board_warnings,
     parse_board_json,
     parse_sha256sums,
+    parse_version_tuple,
     select_profile_images,
 )
 from openwrt_upgrade.packages import (
@@ -61,6 +69,58 @@ class ConfigTests(unittest.TestCase):
         with self.assertRaises(UpgradeError):
             cfg3.finalize()
 
+    def test_load_migration_guards_from_toml(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "config.toml"
+            cfg_path.write_text(
+                "[upgrade]\n"
+                "builtin_migration_guards = false\n"
+                "[[migration_guards]]\n"
+                'boards = ["glinet,gl-mt6000*"]\n'
+                'targets = ["mediatek/filogic"]\n'
+                'from_max = "23.05"\n'
+                'to_min = "24.10"\n'
+                'action = "block"\n'
+                'message = "Custom migration required."\n'
+                'url = "https://example.invalid/migration"\n',
+                encoding="utf-8",
+            )
+            cfg = load_config_file(cfg_path)
+            cfg.finalize()
+            self.assertFalse(cfg.builtin_migration_guards)
+            self.assertEqual(len(cfg.migration_guards), 1)
+            self.assertEqual(cfg.effective_migration_guards(), cfg.migration_guards)
+            guard = cfg.migration_guards[0]
+            self.assertEqual(guard.boards, ("glinet,gl-mt6000*",))
+            self.assertEqual(guard.targets, ("mediatek/filogic",))
+            self.assertEqual(guard.from_max, "23.05")
+            self.assertEqual(guard.to_min, "24.10")
+            self.assertEqual(guard.action, "block")
+            self.assertEqual(guard.url, "https://example.invalid/migration")
+
+    def test_rejects_invalid_migration_guards(self) -> None:
+        # Neither boards nor targets specified
+        with self.assertRaises(UpgradeError):
+            MigrationGuard(message="Missing matchers").validate()
+
+        # Bad version bound
+        with self.assertRaises(UpgradeError):
+            MigrationGuard(boards=("foo,bar",), from_max="23.x", message="Bad bound").validate()
+
+        # Bad action
+        with self.assertRaises(UpgradeError):
+            MigrationGuard(boards=("foo,bar",), action="ignore", message="Bad action").validate()
+
+        # Unknown TOML key (e.g. typo `board` instead of `boards`)
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "config.toml"
+            cfg_path.write_text(
+                '[[migration_guards]]\nboard = ["foo,bar"]\nmessage = "Typo"\n',
+                encoding="utf-8",
+            )
+            with self.assertRaises(UpgradeError):
+                load_config_file(cfg_path)
+
 
 class FirmwareTests(unittest.TestCase):
     def test_parse_board_json(self) -> None:
@@ -99,13 +159,102 @@ class FirmwareTests(unittest.TestCase):
         self.assertEqual(parse_sha256sums(text, "openwrt-24.10.1-sysupgrade.itb"), sha)
         self.assertIsNone(parse_sha256sums(text, "other.bin"))
 
-    def test_e8450_migration_guard(self) -> None:
+    def test_builtin_e8450_migration_guard(self) -> None:
+        def _board(name: str, version: str, target: str = "mediatek/mt7622") -> BoardInfo:
+            return BoardInfo(board_name=name, target=target, version=version, raw_json=b"{}")
+
+        # Early advisory warning fires for E8450/RT3200, not unrelated boards
+        self.assertEqual(len(emit_board_warnings(_board("linksys,e8450-ubi", "24.10.0"))), 1)
+        self.assertEqual(len(emit_board_warnings(_board("belkin,rt3200", "23.05.5"))), 1)
+        self.assertEqual(emit_board_warnings(_board("glinet,gl-mt6000", "23.05.5")), [])
+
+        # <=23.x -> >=24.x (or unknown target) is blocked
         with self.assertRaises(UpgradeError):
-            check_e8450_migration_guard("linksys,e8450-ubi", "23.05.5", "24.10.0")
+            check_migration_guards(_board("linksys,e8450-ubi", "23.05.5"), "24.10.0")
+        with self.assertRaises(UpgradeError):
+            check_migration_guards(_board("belkin,rt3200", "23.05.5"), "")
+
         # 24.x -> 25.x is allowed
-        check_e8450_migration_guard("linksys,e8450-ubi", "24.10.0", "25.12.0")
+        self.assertEqual(
+            check_migration_guards(_board("linksys,e8450-ubi", "24.10.0"), "25.12.0"), []
+        )
         # 23.x -> 23.x is allowed
-        check_e8450_migration_guard("linksys,e8450-ubi", "23.05.4", "23.05.5")
+        self.assertEqual(
+            check_migration_guards(_board("linksys,e8450-ubi", "23.05.4"), "23.05.5"), []
+        )
+        # Unrelated board is unaffected
+        self.assertEqual(
+            check_migration_guards(_board("glinet,gl-mt6000", "23.05.5"), "24.10.0"), []
+        )
+
+    def test_custom_migration_guards_matching_and_versions(self) -> None:
+        self.assertEqual(parse_version_tuple("23.05.5"), (23, 5, 5))
+        self.assertEqual(parse_version_tuple("23.05-SNAPSHOT"), (23, 5))
+        self.assertIsNone(parse_version_tuple("SNAPSHOT"))
+
+        guards = [
+            MigrationGuard(
+                targets=("ramips/*",),
+                from_max="23.05",
+                to_min="24.10",
+                action="block",
+                message="DSA migration needed.",
+                url="https://example.invalid/dsa",
+            ),
+            MigrationGuard(
+                boards=("vendor,router-*",),
+                to_min="25.0",
+                action="warn",
+                message="Check flash layout.",
+            ),
+            MigrationGuard(
+                boards=("vendor,router-*",),
+                action="warn",
+                message="Always back up factory partition.",
+            ),
+        ]
+
+        ramips_board = BoardInfo(
+            board_name="tplink,archer-c6u-v1",
+            target="ramips/mt7621",
+            version="23.05.5",
+            raw_json=b"{}",
+        )
+        with self.assertRaises(UpgradeError) as ctx:
+            check_migration_guards(ramips_board, "24.10.0", guards)
+        self.assertIn("https://example.invalid/dsa", str(ctx.exception))
+
+        # Target below to_min (24.05 < 24.10) is allowed
+        self.assertEqual(check_migration_guards(ramips_board, "24.05.0", guards), [])
+
+        # Current above from_max (23.06 > 23.05) is allowed
+        newer_ramips = BoardInfo(
+            board_name="tplink,archer-c6u-v1",
+            target="ramips/mt7621",
+            version="23.06.0",
+            raw_json=b"{}",
+        )
+        self.assertEqual(check_migration_guards(newer_ramips, "24.10.0", guards), [])
+
+        # Warn without to_min fires only in emit_board_warnings; warn with to_min fires only in check_migration_guards
+        custom_board = BoardInfo(
+            board_name="vendor,router-a",
+            target="ath79/generic",
+            version="24.10.0",
+            raw_json=b"{}",
+        )
+        early = emit_board_warnings(custom_board, guards)
+        self.assertEqual(early, ["Always back up factory partition."])
+        late = check_migration_guards(custom_board, "25.12.0", guards)
+        self.assertEqual(len(late), 1)
+        self.assertIn("Check flash layout.", late[0])
+
+        # Config with builtin_migration_guards=True includes built-ins before custom rules
+        cfg = Config(migration_guards=list(guards))
+        self.assertEqual(
+            cfg.effective_migration_guards(),
+            [*BUILTIN_MIGRATION_GUARDS, *guards],
+        )
 
 
 class PackageTests(unittest.TestCase):
