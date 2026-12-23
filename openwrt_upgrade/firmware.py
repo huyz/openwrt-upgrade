@@ -233,9 +233,8 @@ def resolve_and_verify_firmware(ctx: UpgradeContext) -> bool:
     board = ctx.board
     assert board is not None
 
-    if cfg.firmware is None:
-        if not _download_official_firmware(ctx):
-            return False
+    if cfg.firmware is None and not _download_official_firmware(ctx):
+        return False
 
     firmware = cfg.firmware
     assert firmware is not None

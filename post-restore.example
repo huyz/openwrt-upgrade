@@ -47,8 +47,42 @@ log "Running post-restore steps on $HOST"
 # remote_input sh -s <<'REMOTE' || die "Could not update /etc/rc.local"
 # set -eu
 # RC=/etc/rc.local
+#
 # [ -f "$RC" ] || { printf '#!/bin/sh\n\nexit 0\n' > "$RC"; chmod 755 "$RC"; }
 # # Add your idempotent rc.local edits here.
+#
+#TMP=$(mktemp -d)
+#trap 'rm -rf "$TMP"' EXIT
+#
+#cat > "$TMP/cpufreq" <<'SNIP'
+#echo 600000 > /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq
+#SNIP
+#
+## add_snippet FILE MARKER: insert FILE before the last bare "exit [0]" line
+## (or append if none) unless a line containing MARKER already exists.
+#add_snippet() {
+#    if grep -qF -- "$2" "$RC"; then
+#        echo "rc.local: already present: $2"
+#        return 0
+#    fi
+#    awk -v snip="$1" '
+#        FNR == NR { if ($0 ~ /^[ \t]*exit([ \t]+0)?[ \t]*$/) last = FNR; next }
+#        FNR == last { while ((getline l < snip) > 0) print l; print ""; done = 1 }
+#        { print }
+#        END { if (!done) { print ""; while ((getline l < snip) > 0) print l } }
+#    ' "$RC" "$RC" > "$TMP/rc.local.new"
+#    cat "$TMP/rc.local.new" > "$RC"   # keep the file's owner and mode
+#    echo "rc.local: added: $2"
+#}
+#
+#add_snippet "$TMP/cpufreq" 'policy0/scaling_min_freq'
+#
+## Apply now rather than waiting for a reboot
+#rc=0
+#sh "$TMP/cpufreq" || { echo "WARNING: could not set scaling_min_freq" >&2; rc=1; }
+#echo "scaling_min_freq is now: $(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq 2>/dev/null || echo '?')"
+#exit "$rc"
+# -----
 # REMOTE
 
 # ---------------------------------------------------------------------------

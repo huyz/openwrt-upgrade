@@ -2,7 +2,7 @@
 
 A safe, repeatable workstation tool for upgrading an OpenWrt router from a **stock, prebuilt `sysupgrade` image** and automatically restoring your extra packages afterward.
 
-Why stock images instead of Attended Sysupgrade? Attended Sysupgrade servers are often overloaded right after a new OpenWrt release. This tool uses official prebuilt images (verified by SHA-256), backs up your router off-device first, flashes with standard `sysupgrade`, verifies the reboot via kernel `boot_id`, and reinstalls your custom packages using a lightweight router-side BusyBox `sh` helper.
+Why stock images instead of Attended Sysupgrade, which bundles your custom packages into the firmware? Attended Sysupgrade servers are often overloaded right after a new OpenWrt release. This tool uses official prebuilt images (verified by SHA-256), backs up your router off-device first, flashes with standard `sysupgrade`, verifies the reboot via kernel `boot_id`, and reinstalls your custom packages using a lightweight router-side BusyBox `sh` helper. It also ensures certain files are preserved and optionally lets you run a post-restore script after package restoration completes.
 
 ## Safety principles
 
@@ -25,8 +25,8 @@ Why stock images instead of Attended Sysupgrade? Attended Sysupgrade servers are
 
 1. **Clone the repository:**
    ```bash
-   git clone <repo-url> ~/dev/openwrt-upgrade
-   cd ~/dev/openwrt-upgrade
+   git clone <repo-url> ~/git/openwrt-upgrade
+   cd ~/git/openwrt-upgrade
    ```
 
 2. **Create your local config** (`config.toml` is gitignored):
@@ -42,13 +42,7 @@ Why stock images instead of Attended Sysupgrade? Attended Sysupgrade servers are
    ```
    Uncomment `post_restore = "./post-restore"` in `config.toml` and customize `./post-restore` for router-specific tweaks you want run after packages are reinstalled (e.g., `/etc/rc.local` settings or `tailscale up` flags).
 
-4. **(Optional) Symlink into your `PATH`:**
-   ```bash
-   ln -s ~/dev/openwrt-upgrade/openwrt-upgrade ~/bin/openwrt-upgrade
-   ```
-   The entrypoint resolves symlinks automatically, so it will still find `config.toml` and `router/restore-packages.sh` inside the repository.
-
-5. **Test without flashing first:**
+4. **Test without flashing first:**
    ```bash
    ./openwrt-upgrade --prepare-only
    ```
@@ -168,3 +162,7 @@ shellcheck router/restore-packages.sh post-restore.example
 
 - Raw MTD dumps are read-only ECC-corrected data, **not** a guaranteed raw NAND+OOB recovery image. Never write them back blindly; consult your device's OpenWrt Table of Hardware page for rescue/TFTP recovery procedures.
 - If a run fails after flashing starts, **do not flash again blindly**. Check the router over direct LAN/LuCI/SSH, and if it booted into the new release, run `./openwrt-upgrade --restore-only`.
+
+## Acknowledgements
+
+Authored: OpenAI GPT 6.2 Sol (High), Claude Opus 5.5 (Medium), Gemini Neon (High)

@@ -17,13 +17,18 @@ user = "root"
 # Directory where off-router recovery backups (config archives, package
 # manifests, optional MTD dumps, logs) are stored.
 # Backups contain private keys and secrets; prefer encrypted storage.
+# Entire path will be automatically created if it doesn't exist.
 backup_dir = "~/openwrt-backups"
 
 # Directory where downloaded official sysupgrade images are cached.
+# Entire path will be automatically created if it doesn't exist.
 download_dir = "~/openwrt-firmware"
 
 # Optional safety check: fail early if this existing base directory (for
-# example, an encrypted volume or external mount) is missing or not writable.
+# example, an encrypted volume or external mount) is missing or not writable;
+# without this check, the whole paths of backup_dir and download_dir would
+# be silently created, which may not be what you want.
+# Recommended: backup_dir should be under require_existing_dir
 # require_existing_dir = "/path/to/encrypted-volume"
 
 # Optional executable script run after package restoration finishes.
